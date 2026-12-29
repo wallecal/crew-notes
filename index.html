@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src https://raw.githubusercontent.com https://ntfy.sh; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light">
+<title>Crew Notes</title>
+<style>
+*{box-sizing:border-box;margin:0}html{-webkit-text-size-adjust:100%}body{background:#fff;color:#111;font:500 17px/1.38 "Avenir Next",Avenir,"Helvetica Neue",Arial,sans-serif;padding:max(22px,env(safe-area-inset-top)) 20px calc(90px + env(safe-area-inset-bottom));max-width:680px;margin:0 auto}
+button,input,textarea{font:inherit;color:inherit;border-radius:0;-webkit-appearance:none;appearance:none}button{cursor:pointer;border:0;background:none;text-align:left}:focus-visible{outline:2px solid #0092ad;outline-offset:2px}
+small{display:block;color:#5c5c61;font-size:14px;font-weight:600}h1{font-size:22px;font-weight:700;line-height:1.2}h2{font-size:17px;font-weight:700;margin:26px 0 2px}
+.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;border-bottom:3px double #1b2fd0;padding-bottom:11px}.top small:last-child{text-align:right}
+.note{display:flex;gap:14px;padding:15px 0 14px;border-bottom:1px solid #a5a5a8}.note>button:first-child,.tick{width:30px;height:30px;flex:none;border:2px solid #111;border-radius:5px;display:grid;place-items:center;font-size:19px;line-height:1;font-weight:700}
+.note>button:last-child{flex:1;min-width:0;padding:0}.text{white-space:pre-wrap;overflow-wrap:anywhere}.facts{display:flex;flex-wrap:wrap;gap:4px 22px;margin-top:8px;font-weight:700;font-size:15px}.facts small{font-size:12px}.facts i{display:inline-block;width:10px;height:10px;border-radius:5px;margin-right:6px}
+.said{margin-top:8px;font-size:14.5px;font-weight:600;color:#12722c}.said.wait{color:#8a5a00}.sent .text{color:#77777c}
+.big{font-size:21px;line-height:1.36;font-weight:600;margin:18px 0}.where{padding:12px 14px;background:#f3f3f4;border-left:3px solid #00a9c7;margin:14px 0;font-weight:700}.where small{white-space:pre-wrap;margin-top:2px}
+img{display:block;max-width:100%;max-height:70vh;margin:12px 0}.act{display:block;width:100%;padding:15px;text-align:center;font-weight:700;background:#f0f0f1}.go{background:linear-gradient(90deg,#007d95,#006a80);color:#fff}.two{display:flex;gap:8px;margin-top:8px}
+.back{padding:6px 14px 6px 0;font-weight:700;color:#00708a}input,textarea{width:100%;border:0;border-left:3px solid #8a8a8a;background:#f0f0f1;padding:13px 14px;font-size:17px;margin:10px 0}textarea{min-height:110px;display:block}
+.bar{position:fixed;left:0;right:0;bottom:0;background:#111;color:#fff;padding:13px 20px calc(13px + env(safe-area-inset-bottom));display:flex;justify-content:space-between;align-items:center;font-weight:600}.bar button{color:#5fe3fa;font-weight:700;padding:4px 0 4px 20px}
+.info{margin-top:12px}.bad{color:#b3142f;font-weight:600;margin:8px 0}.foot{margin-top:26px;color:#5c5c61;font-size:14.5px}.foot button{color:#00708a;font-weight:700;padding:8px 0}
+</style></head><body><main id="app"></main><div id="bar"></div><script>window.__crew={"owner":"wallecal","repo":"crew-notes"}</script><script>
+'use strict';
+(() => {
+const place = window.__crew || {}, slot = location.hash.slice(1), app = document.getElementById('app'), bar = document.getElementById('bar');
+const enc = new TextEncoder(), KEEP = 7 * 864e5, STORE = 'cw_crew_' + slot, ROUNDS = 600000;
+const COLORS = ['', '#C62828', '#E07A1F', '#C9A400', '#4C8C4A', '#6B7683'], NAMES = ['', 'Now', 'High', 'Medium', 'Low', 'Someday'];
+const bytes = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+const text64 = b => { let s = ''; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s); };
+let mine = {}, key = null, page = null, open = '', writing = '', draft = '', stale = false, problem = '', undo = null, shut = false;
+try { mine = JSON.parse(localStorage.getItem(STORE) || '{}'); } catch {}
+const keep = () => { try { localStorage.setItem(STORE, JSON.stringify(mine)); } catch {} };
+const answers = () => mine.answers || (mine.answers = []);
+// Everything shown is set as plain text, so nothing inside a note can act as part of the page.
+const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids.filter(k => k !== null && k !== undefined && k !== false && k !== '')); return e; };
+
+async function fetchFile() {
+  const url = `${place.raw || 'https://raw.githubusercontent.com'}/${place.owner}/${place.repo}/live/p/${slot}.json`;
+  const box = window.caches ? await caches.open('cw-crew').catch(() => null) : null;
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (res.status === 404) { if (box) await box.delete(url); return { gone: true }; }
+    if (!res.ok) throw 0;
+    const text = await res.text(), file = JSON.parse(text);
+    if (box) await box.put(url, new Response(text)).catch(() => {});
+    return { file };
+  } catch { const old = box && await box.match(url); return old ? { file: await old.json(), old: true } : {}; }
+}
+async function unlockWith(file, k) {
+  const packed = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(file.iv), additionalData: enc.encode('notes') }, k, bytes(file.data));
+  return JSON.parse(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
+}
+const take = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+function lock() { key = null; page = null; open = ''; writing = ''; undo = null; delete mine.key; keep(); }
+
+async function refresh() {
+  if (!key) return;
+  const got = await fetchFile();
+  if (!key) return;
+  if (got.gone) { shut = true; lock(); return draw(); }
+  if (!got.file) { stale = Boolean(page); if (!page) problem = 'No connection. Try again in a moment.'; return draw(); }
+  let next;
+  try { next = await unlockWith(got.file, key); } catch {
+    // A copy saved on this phone may be from an older password. Only the online one decides.
+    if (!got.old) { lock(); problem = 'The password has changed. Ask for the new one.'; }
+    return draw();
+  }
+  stale = Boolean(got.old); problem = '';
+  if (page && next.at <= page.at) return draw();
+  page = next;
+  const seen = new Set(page.got || []), here = new Set(page.notes.map(n => n.id));
+  mine.answers = answers().filter(a => !seen.has(a.id) && here.has(a.note) && Date.now() - a.at < 14 * 864e5);
+  keep(); draw(); flush();
+}
+async function unlock(typed) {
+  problem = ''; const got = await fetchFile();
+  if (got.gone) { shut = true; return draw(); }
+  if (!got.file) { problem = 'No connection. Try again in a moment.'; return draw(); }
+  if (got.file.rounds !== ROUNDS) { problem = 'These notes can’t be opened.'; return draw(); }
+  const words = typed.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const base = await crypto.subtle.importKey('raw', enc.encode(words), 'PBKDF2', false, ['deriveBits']);
+  const raw = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(got.file.salt), iterations: ROUNDS }, base, 256));
+  const k = await take(raw);
+  try { await unlockWith(got.file, k); } catch { problem = 'That password didn’t work.'; return draw(); }
+  key = k; mine.key = text64(raw); mine.at = Date.now(); keep(); await refresh();
+}
+
+let sending = false;
+async function flush() {
+  if (sending || !key || !page || !page.topic) return;
+  sending = true;
+  try {
+    // An answer goes again now and then until Work Notes has shown it was read. It only counts once.
+    for (const a of answers()) {
+      if (undo && undo.id === a.id) continue;
+      if (a.sent && Date.now() - a.sent < 6 * 36e5) continue;
+      const iv = crypto.getRandomValues(new Uint8Array(12)), plain = enc.encode(JSON.stringify({ id: a.id, note: a.note, kind: a.kind, text: a.text, at: a.at }));
+      const d = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode('answer') }, key, plain);
+      const res = await fetch(`${place.ntfy || 'https://ntfy.sh'}/${page.topic}`, { method: 'POST', body: JSON.stringify({ v: 1, s: slot, iv: text64(iv), d: text64(d) }) });
+      if (!res.ok) throw 0;
+      a.sent = Date.now(); keep();
+    }
+    mine.stuck = false;
+  } catch { mine.stuck = true; } finally { sending = false; draw(true); }
+}
+function answer(note, kind, text) {
+  if (undo) { clearTimeout(undo.timer); undo = null; }
+  const a = { id: 'a' + Date.now().toString(36) + text64(crypto.getRandomValues(new Uint8Array(6))).replace(/[^a-zA-Z0-9]/g, ''), note, kind, text: text.trim().slice(0, 500), at: Date.now() };
+  mine.answers = answers().filter(o => o.note !== note || o.sent).concat(a);
+  undo = { id: a.id, timer: setTimeout(() => { undo = null; draw(true); flush(); }, 4500) };
+  writing = ''; draft = ''; open = ''; keep(); draw(); scrollTo(0, 0);
+}
+const last = id => answers().filter(a => a.note === id).at(-1);
+function said(n) {
+  const a = last(n.id); if (!a) return null;
+  const what = a.kind === 'done' ? 'You said done' : a.kind === 'cant' ? 'You said you can’t do it' : 'You replied';
+  return el('div', { className: 'said' + (a.sent ? '' : ' wait') }, what + (a.text ? `: ${a.text}` : '') + (a.sent ? '' : undo && undo.id === a.id ? '' : '. Not sent yet, will keep trying.'));
+}
+const due = d => { if (!d) return ''; const [y, m, x] = d.split('-').map(Number), t = new Date(y, m - 1, x), n = new Date(); return t.toDateString() === n.toDateString() ? 'Tonight' : `${t.toLocaleDateString('en-US', { weekday: 'short' })} ${m}/${x}`; };
+const fact = (name, value, color) => value && el('span', {}, el('small', { textContent: name }), color ? el('i', { style: `background:${color}` }) : '', value);
+const facts = n => el('div', { className: 'facts' }, fact('Where', n.where), fact('Priority', NAMES[n.priority], COLORS[n.priority]), fact('Needed by', due(n.due)));
+
+function signIn() {
+  if (!slot || !place.repo) return [el('h1', { textContent: 'Crew Notes' }), el('p', { className: 'info', textContent: 'This link isn’t complete. Open the whole link you were sent.' })];
+  if (shut) return [el('h1', { textContent: 'Crew Notes' }), el('p', { className: 'info', textContent: 'These notes aren’t online right now.' }), el('button', { className: 'back', textContent: 'Try Again', onclick: () => { shut = false; draw(); } })];
+  const box = el('input', { type: 'text', placeholder: 'xxxx-xxxx-xxxx-xxxx', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, ariaLabel: 'Password' });
+  const go = el('button', { className: 'act go', textContent: 'Open My Notes', type: 'submit' });
+  const form = el('form', { onsubmit: e => { e.preventDefault(); if (!box.value.trim()) return; go.disabled = true; go.textContent = 'Opening…'; unlock(box.value).catch(() => { problem = 'This browser can’t open the notes. Update it, or try another one.'; draw(); }); } }, box, problem && el('p', { className: 'bad', role: 'alert', textContent: problem }), go);
+  return [el('h1', { textContent: 'Crew Notes' }), el('p', { className: 'info', textContent: 'Type the password you were sent.' }), form];
+}
+function list() {
+  const out = [el('div', { className: 'top' }, el('div', {}, el('h1', { textContent: `Notes for ${page.name}` }), el('small', { textContent: new Date(page.at).toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) })), el('small', { textContent: page.show || '' }))];
+  if (stale) out.push(el('p', { className: 'bad', textContent: 'No connection. This is the last copy on this phone.' }));
+  const quiet = n => ['done', 'cant'].includes(last(n.id)?.kind), row = n => {
+    const a = last(n.id), done = a?.kind === 'done';
+    return el('div', { className: 'note' + (done ? ' sent' : '') },
+      el('button', { type: 'button', className: 'tick', textContent: done ? '✓\uFE0E' : '', disabled: !page.topic || done, ariaLabel: done ? 'Said done' : 'Done', onclick: () => answer(n.id, 'done', '') }),
+      el('button', { type: 'button', onclick: () => { open = n.id; writing = ''; draw(); scrollTo(0, 0); } }, el('div', { className: 'text', textContent: n.text || (n.voice ? 'Voice note' : 'See the photo') }), facts(n), n.photos?.length > 0 && el('small', { style: 'margin-top:6px', textContent: n.photos.length === 1 ? '1 photo' : `${n.photos.length} photos` }), said(n)));
+  };
+  const todo = page.notes.filter(n => !quiet(n)), rest = page.notes.filter(quiet);
+  out.push(...todo.map(row));
+  if (!todo.length) out.push(el('p', { className: 'info', textContent: page.notes.length ? 'That’s everything for now.' : 'No open notes for you.' }));
+  if (rest.length) out.push(el('h2', { textContent: 'Answered' }), ...rest.map(row));
+  out.push(el('p', { className: 'foot' }, el('button', { type: 'button', textContent: 'Lock This Page', onclick: () => { flush().finally(() => { lock(); draw(); }); } })));
+  return out;
+}
+function detail(n) {
+  const at = page.notes.indexOf(n), out = [el('div', { className: 'top' }, el('button', { type: 'button', className: 'back', textContent: '‹ All Notes', onclick: () => { open = ''; writing = ''; draw(); } }), el('small', { textContent: `Note ${n.num}, ${at + 1} of ${page.notes.length}` })),
+    el('p', { className: 'big text', textContent: n.text || (n.voice ? 'Voice note' : 'See the photo') })];
+  if (n.where || n.about) out.push(el('div', { className: 'where' }, n.where || '', n.about && el('small', { textContent: n.about })));
+  if (n.extra) out.push(el('p', { className: 'text', textContent: n.extra }));
+  out.push(el('div', { className: 'facts' }, fact('Priority', NAMES[n.priority], COLORS[n.priority]), fact('Needed by', due(n.due))));
+  for (const p of n.photos || []) if (/^data:image\/jpeg;base64,/.test(p)) out.push(el('img', { src: p, alt: 'Photo with this note' }));
+  const left = [n.voice && 'a voice note', n.missing && 'a photo'].filter(Boolean).join(' and ');
+  if (left) out.push(el('p', { className: 'info' }, el('small', { textContent: `This note also has ${left} that isn’t online. Ask for it.` })));
+  const s = said(n); if (s) out.push(s);
+  if (page.topic) {
+    if (writing) {
+      const box = el('textarea', { value: draft, maxLength: 500, placeholder: writing === 'cant' ? 'What’s in the way?' : 'Your reply', ariaLabel: 'Your words', oninput: () => { draft = box.value; } });
+      out.push(box, el('div', { className: 'two' }, el('button', { type: 'button', className: 'act', textContent: 'Cancel', onclick: () => { writing = ''; draft = ''; draw(); } }), el('button', { type: 'button', className: 'act go', textContent: 'Send', onclick: () => { if (writing === 'cant' || box.value.trim()) answer(n.id, writing, box.value); else box.focus(); } })));
+      setTimeout(() => box.focus(), 30);
+    } else out.push(el('div', { style: 'height:18px' }), last(n.id)?.kind !== 'done' && el('button', { type: 'button', className: 'act go', textContent: 'Done', onclick: () => answer(n.id, 'done', '') }),
+      el('div', { className: 'two' }, el('button', { type: 'button', className: 'act', textContent: 'Can’t Do It', onclick: () => { writing = 'cant'; draw(); } }), el('button', { type: 'button', className: 'act', textContent: 'Reply', onclick: () => { writing = 'reply'; draw(); } })));
+  }
+  return out;
+}
+function draw(quietly) {
+  if (quietly && writing) return;
+  const n = page && page.notes.find(x => x.id === open);
+  app.replaceChildren(...(!page || !key ? signIn() : n ? detail(n) : list()).filter(Boolean));
+  bar.replaceChildren(...(undo ? [el('div', { className: 'bar', role: 'status' }, 'Sending your answer…', el('button', { type: 'button', textContent: 'Undo', onclick: () => { clearTimeout(undo.timer); mine.answers = answers().filter(a => a.id !== undo.id); undo = null; keep(); draw(); } }))] : []));
+}
+document.addEventListener('visibilitychange', () => {
+  // Leaving the page sends a waiting answer right away.
+  if (document.hidden) { if (undo) { clearTimeout(undo.timer); undo = null; flush(); } } else if (!writing) { refresh(); flush(); }
+});
+addEventListener('online', () => { refresh(); flush(); });
+addEventListener('hashchange', () => location.reload());
+setInterval(() => { if (!document.hidden && !writing) { refresh(); flush(); } }, 120000);
+draw();
+(async () => {
+  if (!mine.key || Date.now() - (mine.at || 0) > KEEP) { delete mine.key; return; }
+  key = await take(bytes(mine.key)); await refresh();
+})().catch(() => { lock(); draw(); });
+})();
+</script></body></html>
